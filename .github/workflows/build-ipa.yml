@@ -83,7 +83,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "v1.0-${{ github.run_number }}" \
-            --title "Boombox Time Machine v1.0 (build ${{ github.run_number }})" \
+          gh release create "v1.1-${{ github.run_number }}" \
+            --title "Boombox Time Machine v1.1 (build ${{ github.run_number }})" \
             --notes "Unsigned .ipa for sideloading with AltStore or Sideloadly. Sign it with your own free Apple ID when installing." \
             BoomboxTimeMachine-unsigned.ipa
