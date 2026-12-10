@@ -1,0 +1,89 @@
+# Build unsigned .ipa for sideloading (AltStore / Sideloadly)
+#
+# Runs on GitHub's free macOS runner. No Apple Developer account, no
+# certificates, no Apple ID needed for the build itself — the output is
+# an UNSIGNED .ipa. AltStore or Sideloadly signs it on the user's own
+# computer with their own free Apple ID when they install it.
+#
+# Trigger: push to main, or Actions -> "Build unsigned IPA" -> Run workflow.
+# The .ipa is attached to the run as a downloadable artifact.
+
+name: Build unsigned IPA
+
+permissions:
+  contents: write
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      # The app icons (PNG) and web fonts (woff2) are binary, and the push
+      # route used to upload this project can only carry text files, so they
+      # live in the repo as base64 text under assets-base64/ (same folder
+      # layout, .b64 suffix). Decode them back to their real paths here so
+      # the Xcode build sees the complete project.
+      - name: Restore binary assets from assets-base64
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib
+          for b64 in sorted(pathlib.Path('assets-base64').rglob('*.b64')):
+              target = pathlib.Path(str(b64.relative_to('assets-base64'))[:-4])
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(base64.b64decode(b64.read_text()))
+              print(f"restored {target} ({target.stat().st_size} bytes)")
+          PY
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build unsigned app (generic iOS device)
+        run: |
+          xcodebuild \
+            -project BoomboxTimeMachine.xcodeproj \
+            -scheme BoomboxTimeMachine \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Verify the app bundle
+        run: |
+          ls -la build/Release-iphoneos/
+          test -d build/Release-iphoneos/BoomboxTimeMachine.app
+          test -f build/Release-iphoneos/BoomboxTimeMachine.app/www/index.html
+          du -sh build/Release-iphoneos/BoomboxTimeMachine.app
+
+      - name: Package .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/BoomboxTimeMachine.app Payload/
+          zip -r BoomboxTimeMachine-unsigned.ipa Payload
+          ls -la BoomboxTimeMachine-unsigned.ipa
+
+      - name: Upload .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: BoomboxTimeMachine-unsigned-ipa
+          path: BoomboxTimeMachine-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish release with .ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v1.0-${{ github.run_number }}" \
+            --title "Boombox Time Machine v1.0 (build ${{ github.run_number }})" \
+            --notes "Unsigned .ipa for sideloading with AltStore or Sideloadly. Sign it with your own free Apple ID when installing." \
+            BoomboxTimeMachine-unsigned.ipa
