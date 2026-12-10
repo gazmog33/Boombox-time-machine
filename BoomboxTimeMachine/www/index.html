@@ -943,6 +943,18 @@ var audioEl=new Audio(), mediaSource=null, objectUrl=null, fileLabel="", current
 audioEl.preload="auto"; audioEl.setAttribute("playsinline",""); audioEl.loop=false;
 var playing=false;
 function resumeCtx(){ if(ctx&&ctx.state==="suspended"){ var rp=ctx.resume(); if(rp&&rp.catch)rp.catch(function(){}); } }
+/* Tell the native shell the current play state so it can show the
+   lock-screen / Control Center Now Playing card and keep the audio
+   session alive in the background. No-op in a plain browser. */
+function notifyNative(){
+  try{
+    if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.boombox){
+      var title=mode==="file"?fileLabel:(isDemo?"Demo disc":"Track");
+      var model=current?(current.brand+" "+current.model):"Boombox Time Machine";
+      window.webkit.messageHandlers.boombox.postMessage({playing:playing,title:title,model:model,duration:duration(),position:currentPos()});
+    }
+  }catch(e){}
+}
 function impulse(decay){
   var sr=ctx.sampleRate, len=Math.max(1,Math.floor(sr*decay));
   var buf=ctx.createBuffer(2,len,sr), seed=12345;
@@ -1157,12 +1169,12 @@ function play(){
     source.start(0,isDemo?pausedAt%buffer.duration:Math.min(pausedAt,Math.max(0,buffer.duration-0.05)));
     playing=true;
   }
-  startMeter(); updateTransport();
+  startMeter(); updateTransport(); notifyNative();
 }
 function pause(){
   if(mode==="file") audioEl.pause();
   else if(playing) pausedAt=currentPos();
-  playing=false; stopSource(); updateTransport();
+  playing=false; stopSource(); updateTransport(); notifyNative();
 }
 function streamFile(file){
   ensureCtx(); resumeCtx(); connectMedia();
@@ -1192,8 +1204,8 @@ function loadFile(file){
   reader.readAsArrayBuffer(file);
 }
 audioEl.addEventListener("loadedmetadata",function(){ if(mode==="file")$("trackName").textContent=fileLabel; });
-audioEl.addEventListener("playing",function(){ if(mode==="file"){playing=true;$("trackName").textContent=fileLabel;updateTransport();} });
-audioEl.addEventListener("ended",function(){ playing=false;updateTransport(); });
+audioEl.addEventListener("playing",function(){ if(mode==="file"){playing=true;$("trackName").textContent=fileLabel;updateTransport();notifyNative();} });
+audioEl.addEventListener("ended",function(){ playing=false;updateTransport();notifyNative(); });
 audioEl.addEventListener("error",function(){
   if(mode==="file"&&currentFile){ playing=false;
     $("trackName").textContent="Could not play “"+fileLabel+"” — try an MP3, M4A or WAV file."; updateTransport(); }
@@ -1524,7 +1536,7 @@ function selectModel(index,scroll){
   document.querySelectorAll("#grid .card").forEach(function(c){
     c.setAttribute("aria-pressed",parseInt(c.getAttribute("data-index"),10)===index?"true":"false");
   });
-  refreshAudio();
+  refreshAudio(); notifyNative();
   if(scroll) cab.scrollIntoView({behavior:"smooth",block:"start"});
 }
 function renderDetail(){
