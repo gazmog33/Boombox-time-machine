@@ -1,3 +1,5 @@
+import AVFoundation
+import MediaPlayer
 import UIKit
 import WebKit
 
@@ -14,7 +16,7 @@ import WebKit
 /// same proven path as the Philips player. No detached script-created
 /// input, no custom bridge: the file the user picks is handed straight
 /// to the web app's FileReader and played through the radio chain.
-final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate {
+final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
 
     private var webView: WKWebView!
 
@@ -30,6 +32,11 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
         // The bundled page is loaded with loadFileURL, so local file
         // access is granted to the www folder by the read-access URL.
         configuration.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        // Native bridge for background playback: the page posts its
+        // play state here (message name "boombox") so the lock screen /
+        // Control Center can show it as Now Playing and the remote
+        // buttons can drive it.
+        configuration.userContentController.add(WeakScriptMessageHandler(self), name: "boombox")
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.uiDelegate = self
@@ -45,6 +52,8 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
     override func viewDidLoad() {
         super.viewDidLoad()
         loadBundledApp()
+        setupRemoteCommands()
+        observeAudioEvents()
     }
 
     // MARK: - Loading the bundled web app
@@ -109,5 +118,97 @@ final class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         // The boombox panels are wide; support both orientations.
         .all
+    }
+
+    // MARK: - Background playback (Now Playing + remote controls)
+
+    private var wasPlayingBeforeInterruption: Bool?
+
+    private func setupRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            self?.webView.evaluateJavaScript("play()", completionHandler: nil)
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            self?.webView.evaluateJavaScript("pause()", completionHandler: nil)
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.webView.evaluateJavaScript("playing ? pause() : play()", completionHandler: nil)
+            return .success
+        }
+    }
+
+    private func observeAudioEvents() {
+        // After a phone call / Siri / alarm interrupts playback, bring
+        // the session back, resume the page's audio context, and restart
+        // playback if it was playing before the interruption.
+        NotificationCenter.default.addObserver(self, selector: #selector(audioSessionInterrupted(_:)), name: AVAudioSession.interruptionNotification, object: nil)
+        // If iOS suspended the page's audio while backgrounded, resume
+        // its context as soon as the app is active again.
+        NotificationCenter.default.addObserver(self, selector: #selector(appBecameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    @objc private func audioSessionInterrupted(_ note: Notification) {
+        guard let info = note.userInfo,
+              let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+        switch type {
+        case .began:
+            wasPlayingBeforeInterruption = nil
+            webView.evaluateJavaScript("playing") { [weak self] result, _ in
+                self?.wasPlayingBeforeInterruption = (result as? Bool) ?? false
+            }
+        case .ended:
+            do { try AVAudioSession.sharedInstance().setActive(true) } catch {}
+            webView.evaluateJavaScript("resumeCtx()", completionHandler: nil)
+            if wasPlayingBeforeInterruption == true {
+                webView.evaluateJavaScript("play()", completionHandler: nil)
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    @objc private func appBecameActive() {
+        do { try AVAudioSession.sharedInstance().setActive(true) } catch {}
+        webView.evaluateJavaScript("resumeCtx()", completionHandler: nil)
+    }
+
+    private func updateNowPlaying(playing: Bool, title: String, model: String, duration: Double, position: Double) {
+        let info: [String: Any] = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: "Boombox Time Machine",
+            MPMediaItemPropertyAlbumTitle: model,
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position
+        ]
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    // MARK: - WKScriptMessageHandler
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "boombox",
+              let body = message.body as? [String: Any] else { return }
+        let playing = (body["playing"] as? Bool) ?? false
+        let title = (body["title"] as? String) ?? "Boombox Time Machine"
+        let model = (body["model"] as? String) ?? "Boombox Time Machine"
+        let duration = (body["duration"] as? Double) ?? 0
+        let position = (body["position"] as? Double) ?? 0
+        updateNowPlaying(playing: playing, title: title, model: model, duration: duration, position: position)
+    }
+}
+
+/// WKUserContentController keeps a strong reference to its message
+/// handlers, so this wrapper holds the view controller weakly and
+/// avoids a retain cycle.
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
     }
 }
